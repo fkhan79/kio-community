@@ -1,6 +1,6 @@
 # Kinetic I/O- Keep It Offline
 
-**A fast, single-binary, S3-compatible object storage server by AtlasCore Soft.**
+**A fast, single-binary, S3-compatible object storage server by AtlasCore.**
 
 KIO combines a **Rust** storage engine (`kio-engine`), a **Go** S3 API & Control server, and an embedded **React + Vite + Tailwind** web dashboard into a single executable with zero external runtime dependencies—no Docker, no separate database, and no Node.js required in production.
 
