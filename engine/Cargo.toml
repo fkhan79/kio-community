@@ -1,0 +1,22 @@
+[package]
+name = "kio-engine"
+version = "0.1.0"
+edition = "2024"
+description = "KIO atomic storage engine static library"
+license = "Apache-2.0"
+
+[lib]
+name = "kio_engine"
+crate-type = ["staticlib"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+md-5 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1

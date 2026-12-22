@@ -1,0 +1,25 @@
+# Build outputs
+dist/
+engine/target/
+web/dist/
+web/node_modules/
+coverage/
+*.exe
+
+# Runtime data & temp files
+data/
+*.db
+*.tmp
+
+# Secrets, keys & licenses
+*.key
+*.pem
+*.lic
+.env
+.env.*
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+            rust_target: ""
+            ext: ""
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+            rust_target: "x86_64-pc-windows-gnu"
+            ext: ".exe"
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+            rust_target: ""
+            ext: ""
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build Web UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Build Rust Engine
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            cargo build --manifest-path engine/Cargo.toml --release --target "${{ matrix.rust_target }}"
+          else
+            cargo build --manifest-path engine/Cargo.toml --release
+          fi
+
+      - name: Build Go Binary
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p dist
+          go build -trimpath -o "dist/kio-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" ./cmd/kio
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kio-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/kio-*

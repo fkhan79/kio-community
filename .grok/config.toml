@@ -1,0 +1,40 @@
+# Grok Build project permissions (deny-wins)
+[permissions]
+default = "ask"
+
+allow = [
+  "read:**",
+  "edit:AGENTS.md",
+  "edit:.agents/**",
+  "edit:engine/**",
+  "edit:cmd/**",
+  "edit:internal/**",
+  "edit:web/**",
+  "edit:scripts/**",
+  "exec:go test*",
+  "exec:go vet*",
+  "exec:cargo test*",
+  "exec:cargo check*",
+  "exec:npm --prefix web run build*",
+]
+
+deny = [
+  "read:**/*.key",
+  "read:**/*.pem",
+  "read:**/.env*",
+  "edit:**/*.key",
+  "edit:**/*.pem",
+  "edit:**/.env*",
+  "edit:.git/**",
+  "exec:git push*",
+  "exec:rm -rf*",
+]
+
+rules = [
+  { action = "allow", tool = "bash", pattern = "git status*" },
+  { action = "allow", tool = "bash", pattern = "git diff*" },
+  { action = "allow", tool = "bash", pattern = "go test*" },
+  { action = "allow", tool = "bash", pattern = "cargo test*" },
+  { action = "deny",  tool = "bash", pattern = "git push*" },
+  { action = "deny",  tool = "bash", pattern = "rm -rf*" },
+]
