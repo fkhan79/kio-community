@@ -34,7 +34,7 @@ Enterprise modules live in a separate private repository and unlock via offline,
 ## Quick Start
 
 ### 1. Run from Binary
-Download the latest binary for your OS from the **Releases** page, verify the SHA-256 checksum, and run:
+Download the latest binary for your OS from the **Releases** page (Coming Soon), verify the SHA-256 checksum, and run:
 
 **Linux / macOS**
 ```bash
