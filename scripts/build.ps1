@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("community", "enterprise")]
+    [ValidateSet("community")]
     [string]$Edition = "community",
     [string]$Version = "0.1.0"
 )
