@@ -15,6 +15,16 @@ Private Enterprise features live in a separate repository and plug in only via G
 
 ---
 
+## REST API Documentation
+
+For external systems integrating with KIO over REST:
+
+- [docs/REST_API.md](docs/REST_API.md) — Complete REST API Integration Guide & Reference (`:9000` S3 API & `:9001` Control API)
+- [docs/openapi-s3.yaml](docs/openapi-s3.yaml) — OpenAPI 3.0.3 specification for the S3-Compatible REST API (`:9000`)
+- [docs/openapi-control.yaml](docs/openapi-control.yaml) — OpenAPI 3.0.3 specification for the Control, Health & Management REST API (`:9001`)
+
+---
+
 ## Prerequisites
 
 Install these tools on your build machine (no Docker needed):

@@ -1,0 +1,824 @@
+openapi: 3.0.3
+info:
+  title: KIO Control, Health & Management REST API
+  version: "0.1.0"
+  description: |
+    JSON REST API exposed by KIO (Kinetic I/O — Keep It Offline) on `--console-addr` (default `:9001`).
+    Can be disabled with `--no-console`.
+
+    Includes Kubernetes-style health probes (`/kio/health/*`), system status (`/kio/api/v1/status`),
+    offline Ed25519 license activation (`/api/v1/license*`), bucket/object browser API (`/api/v1/buckets*`),
+    and the Enterprise feature gate seam (`/kio/api/v1/enterprise/{feature}`).
+
+    **Authentication note:** This listener does not currently enforce HTTP authentication.
+    Deploy behind network isolation, mTLS, or an authenticating reverse proxy on untrusted networks.
+
+    **CORS note:** No CORS headers are emitted.
+  contact:
+    name: AtlasCore Soft
+servers:
+  - url: "{scheme}://{host}:{port}"
+    description: KIO Control API listener
+    variables:
+      scheme:
+        enum:
+          - http
+          - https
+        default: http
+      host:
+        default: localhost
+      port:
+        default: "9001"
+tags:
+  - name: Health
+    description: Kubernetes-style startup, liveness, and readiness probes
+  - name: System
+    description: Server metadata and status
+  - name: License
+    description: Offline Ed25519 license inspection and activation
+  - name: Buckets
+    description: JSON bucket management endpoints
+  - name: Objects
+    description: JSON/binary object management endpoints (256 MiB upload limit, no Range/X-Amz-Meta-*)
+  - name: Enterprise
+    description: Paywall seam returning HTTP 402 when a feature is not licensed
+paths:
+  /kio/health/startup:
+    get:
+      tags:
+        - Health
+      operationId: getStartupHealth
+      summary: Startup probe
+      description: Returns `200` after server initialization completes, or `503` during startup and graceful shutdown.
+      responses:
+        "200":
+          description: Server startup completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatusResponse"
+        "503":
+          description: Server is starting or shutting down
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatusResponse"
+              example:
+                status: starting
+  /kio/health/live:
+    get:
+      tags:
+        - Health
+      operationId: getLiveHealth
+      summary: Liveness probe
+      description: Zero-disk-I/O process liveness probe.
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatusResponse"
+  /kio/health/ready:
+    get:
+      tags:
+        - Health
+      operationId: getReadyHealth
+      summary: Readiness probe
+      description: |
+        Verifies `--data-dir` writability (creates and removes a temporary `.kio-ready-*` file)
+        and checks that `<data_dir>/kio.db` exists and is not a directory.
+        OS paths are never exposed in responses.
+      responses:
+        "200":
+          description: Server is ready to accept traffic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatusResponse"
+        "503":
+          description: Storage directory not writable or `kio.db` unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthNotReadyResponse"
+  /kio/api/v1/status:
+    get:
+      tags:
+        - System
+      operationId: getSystemStatus
+      summary: Get server status
+      description: |
+        Returns product identity, active edition, version, air-gap flag, listener addresses,
+        storage path, and bucket/object counts. Note: `objects_count` is summed from a single-page
+        `ListObjectsV2` call per bucket (up to 1,000 objects per bucket).
+      responses:
+        "200":
+          description: System status returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemStatusResponse"
+  /api/v1/license:
+    get:
+      tags:
+        - License
+      operationId: getLicenseStatus
+      summary: Get current license status
+      responses:
+        "200":
+          description: Active license tier, feature list, and verified claims (or `null` when unlicensed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LicenseStatusResponse"
+  /api/v1/license/activate:
+    post:
+      tags:
+        - License
+      operationId: activateLicense
+      summary: Activate an offline Ed25519 license
+      description: |
+        Verifies a signed `.lic` envelope offline (no outbound network calls) and activates it atomically in memory.
+        If `--license-file` is configured, the license is also persisted atomically with file mode `0600`.
+        Maximum request body size is **1 MiB** (`1,048,576` bytes); exceeding it returns `400 invalid_request`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/SignedLicenseEnvelope"
+                - $ref: "#/components/schemas/WrappedLicenseRequest"
+      responses:
+        "200":
+          description: License verified and activated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LicenseStatusResponse"
+        "400":
+          description: Invalid request/body size exceeded (`invalid_request`) or failed license verification (`invalid_license`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Activated in memory, but failed to persist to `--license-file` (`license_persist_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: License manager not configured (`license_manager_unavailable`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /api/v1/buckets:
+    get:
+      tags:
+        - Buckets
+      operationId: listConsoleBuckets
+      summary: List buckets
+      description: |
+        Returns buckets with creation date (RFC 3339) and `object_count`
+        (computed from a single-page `ListObjectsV2` call up to 1,000 objects per bucket).
+      responses:
+        "200":
+          description: Bucket list returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBucketsResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+    post:
+      tags:
+        - Buckets
+      operationId: createConsoleBucket
+      summary: Create a bucket
+      description: Creates a new bucket. Maximum request body size is **4,096 bytes**. Leading/trailing whitespace in `name` is trimmed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBucketRequest"
+      responses:
+        "201":
+          description: Bucket created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateBucketResponse"
+        "400":
+          description: Invalid JSON body (`invalid_request`) or invalid bucket name (`invalid_path`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Bucket already exists (`bucket_exists`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+  /api/v1/buckets/{bucket}:
+    parameters:
+      - $ref: "#/components/parameters/BucketName"
+    delete:
+      tags:
+        - Buckets
+      operationId: deleteConsoleBucket
+      summary: Delete an empty bucket
+      responses:
+        "204":
+          description: Bucket deleted
+        "400":
+          $ref: "#/components/responses/InvalidPathError"
+        "404":
+          description: Bucket not found (`bucket_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Bucket is not empty (`bucket_not_empty`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+  /api/v1/buckets/{bucket}/objects:
+    parameters:
+      - $ref: "#/components/parameters/BucketName"
+    get:
+      tags:
+        - Objects
+      operationId: listConsoleObjects
+      summary: List objects in a bucket
+      description: |
+        Lists objects and common prefixes (first page, up to 1,000 entries).
+        `max-keys`, `continuation-token`, and `start-after` are not wired on this endpoint;
+        use the S3 API on `:9000` for pagination.
+      parameters:
+        - name: prefix
+          in: query
+          required: false
+          description: Filter keys by prefix (trailing `/` allowed).
+          schema:
+            type: string
+            example: docs/
+        - name: delimiter
+          in: query
+          required: false
+          description: Grouping delimiter (e.g., `/`). Must not contain `\x00`.
+          schema:
+            type: string
+            example: /
+      responses:
+        "200":
+          description: Object listing returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListObjectsResponse"
+        "400":
+          $ref: "#/components/responses/InvalidPathError"
+        "404":
+          description: Bucket not found (`bucket_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+  /api/v1/buckets/{bucket}/objects/{key}:
+    parameters:
+      - $ref: "#/components/parameters/BucketName"
+      - $ref: "#/components/parameters/ObjectKey"
+    put:
+      tags:
+        - Objects
+      operationId: putConsoleObject
+      summary: Upload or overwrite an object
+      description: |
+        Uploads raw object bytes (maximum **256 MiB**; exceeding this returns `400 invalid_request`).
+        Does not extract `X-Amz-Meta-*` headers. Use `:9000` for larger uploads or custom metadata.
+      parameters:
+        - name: Content-Type
+          in: header
+          required: false
+          description: MIME type stored with the object. Defaults to `application/octet-stream`.
+          schema:
+            type: string
+            default: application/octet-stream
+            example: text/plain
+      requestBody:
+        required: false
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Object uploaded successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectItem"
+        "400":
+          description: Invalid key (`invalid_path`) or body read/size limit exceeded (`invalid_request`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Bucket not found (`bucket_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+    get:
+      tags:
+        - Objects
+      operationId: getConsoleObject
+      summary: Download an object as attachment
+      description: |
+        Downloads the full object body with `Content-Disposition: attachment`.
+        Does not support HTTP `Range` requests; use `:9000` for partial byte-range downloads.
+      responses:
+        "200":
+          description: Raw object bytes
+          headers:
+            Content-Type:
+              schema:
+                type: string
+            ETag:
+              description: Quoted lowercase 32-character hex MD5 digest
+              schema:
+                type: string
+                example: '"d41d8cd98f00b204e9800998ecf8427e"'
+            Content-Disposition:
+              description: Attachment header with sanitized basename
+              schema:
+                type: string
+                example: 'attachment; filename="sample.txt"'
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/InvalidPathError"
+        "404":
+          description: Bucket (`bucket_not_found`) or object (`object_not_found`) not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+    delete:
+      tags:
+        - Objects
+      operationId: deleteConsoleObject
+      summary: Delete an object
+      description: |
+        Deletes an object. Unlike the S3 API on `:9000`, returns `404 object_not_found`
+        when the object does not exist.
+      responses:
+        "204":
+          description: Object deleted
+        "400":
+          $ref: "#/components/responses/InvalidPathError"
+        "404":
+          description: Bucket (`bucket_not_found`) or object (`object_not_found`) not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/StorageUnavailableError"
+  /kio/api/v1/enterprise/{feature}:
+    get:
+      tags:
+        - Enterprise
+      operationId: checkEnterpriseFeature
+      summary: Check Enterprise feature gate
+      description: |
+        Matches **all HTTP methods** in the server implementation. Returns `200 OK` only when
+        an active, unexpired license grants `{feature}`; otherwise returns `402 Payment Required`
+        with the standard upgrade payload.
+      parameters:
+        - name: feature
+          in: path
+          required: true
+          description: Feature identifier (lowercased/trimmed), e.g., `audit_logs`, `sso`, `object_lock`, `webhooks`, `kms`, `replication`.
+          schema:
+            type: string
+            example: kms
+      responses:
+        "200":
+          description: Feature is enabled by the active license
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseFeatureResponse"
+        "402":
+          description: Feature requires KIO Enterprise license
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseRequiredError"
+components:
+  parameters:
+    BucketName:
+      name: bucket
+      in: path
+      required: true
+      description: |
+        Bucket name (3-63 ASCII chars; lowercase `a-z`, `0-9`, `.`, `-`;
+        must start and end with `[a-z0-9]`; rejects `..`, `/`, `\`, `:`, and `\x00`).
+      schema:
+        type: string
+        minLength: 3
+        maxLength: 63
+        pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+        example: demo-bucket
+    ObjectKey:
+      name: key
+      in: path
+      required: true
+      description: |
+        Object key. Multi-segment slash-delimited paths (e.g., `docs/2026/report.pdf`) are supported.
+        URL-unescaped and checked against traversal sequences (`..`, `%2e%2e`, `\`, `%5c`, `:`, `\x00`, `%00`, `//`, `.`).
+      schema:
+        type: string
+        minLength: 1
+        example: docs/sample.txt
+  responses:
+    InvalidPathError:
+      description: Invalid bucket name or object key (`invalid_path`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InternalError:
+      description: Internal storage or I/O error (`internal_error`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    StorageUnavailableError:
+      description: Storage backend is not configured (`storage_unavailable`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/SimpleErrorResponse"
+          example:
+            error: storage_unavailable
+  schemas:
+    HealthStatusResponse:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - starting
+          example: ok
+    HealthNotReadyResponse:
+      type: object
+      required:
+        - status
+        - reason
+      properties:
+        status:
+          type: string
+          enum:
+            - not_ready
+          example: not_ready
+        reason:
+          type: string
+          enum:
+            - storage_unavailable
+            - metadata_unavailable
+          example: storage_unavailable
+    SystemStatusResponse:
+      type: object
+      required:
+        - product
+        - vendor
+        - edition
+        - version
+        - airgap
+        - storage_path
+        - api_addr
+        - console_addr
+        - buckets_count
+        - objects_count
+      properties:
+        product:
+          type: string
+          example: KIO
+        vendor:
+          type: string
+          example: AtlasCore Soft
+        edition:
+          type: string
+          example: community
+        version:
+          type: string
+          example: "0.1.0"
+        airgap:
+          type: boolean
+          example: true
+        storage_path:
+          type: string
+          example: ./data
+        api_addr:
+          type: string
+          example: ":9000"
+        console_addr:
+          type: string
+          example: ":9001"
+        buckets_count:
+          type: integer
+          example: 0
+        objects_count:
+          type: integer
+          example: 0
+    LicenseClaims:
+      type: object
+      required:
+        - tier
+        - features
+        - expires_at
+      properties:
+        license_id:
+          type: string
+          example: lic-001
+        customer:
+          type: string
+          example: Acme Corp
+        product:
+          type: string
+          example: kio
+        tier:
+          type: string
+          example: enterprise
+        features:
+          type: array
+          items:
+            type: string
+          example:
+            - audit_logs
+            - kms
+        issued_at:
+          type: string
+          format: date-time
+          example: "2026-12-21T12:00:00Z"
+        expires_at:
+          type: string
+          format: date-time
+          example: "2027-12-21T12:00:00Z"
+        max_nodes:
+          type: integer
+          example: 3
+        max_storage_bytes:
+          type: integer
+          format: int64
+          example: 1099511627776
+    LicenseStatusResponse:
+      type: object
+      required:
+        - tier
+        - edition
+        - active
+        - features
+        - claims
+      properties:
+        tier:
+          type: string
+          example: community
+        edition:
+          type: string
+          example: community
+        active:
+          type: boolean
+          example: false
+        features:
+          type: array
+          items:
+            type: string
+          example: []
+        claims:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/LicenseClaims"
+    SignedLicenseEnvelope:
+      type: object
+      description: Raw signed `.lic` JSON envelope produced by `kio-keygen`
+      required:
+        - version
+        - payload
+        - signature
+      properties:
+        version:
+          type: integer
+          enum:
+            - 1
+          example: 1
+        payload:
+          type: string
+          description: Base64-encoded JSON matching `LicenseClaims`
+        signature:
+          type: string
+          description: Base64-encoded 64-byte Ed25519 signature over the decoded raw payload bytes
+    WrappedLicenseRequest:
+      type: object
+      description: Wrapper object containing the raw signed `.lic` JSON serialized as a string
+      required:
+        - license
+      properties:
+        license:
+          type: string
+          description: JSON string of `SignedLicenseEnvelope`
+    BucketSummary:
+      type: object
+      required:
+        - name
+        - creation_date
+        - object_count
+      properties:
+        name:
+          type: string
+          example: demo-bucket
+        creation_date:
+          type: string
+          format: date-time
+          example: "2026-12-24T10:00:00Z"
+        object_count:
+          type: integer
+          example: 3
+    ListBucketsResponse:
+      type: object
+      required:
+        - buckets
+      properties:
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/BucketSummary"
+    CreateBucketRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          example: demo-bucket
+    CreateBucketResponse:
+      type: object
+      required:
+        - name
+        - created
+      properties:
+        name:
+          type: string
+          example: demo-bucket
+        created:
+          type: boolean
+          example: true
+    ObjectItem:
+      type: object
+      required:
+        - key
+        - size
+        - last_modified
+        - etag
+      properties:
+        key:
+          type: string
+          example: docs/sample.txt
+        size:
+          type: integer
+          format: int64
+          example: 19
+        last_modified:
+          type: string
+          format: date-time
+          example: "2026-12-24T10:00:00Z"
+        etag:
+          type: string
+          description: Unquoted lowercase 32-character hex MD5 digest
+          example: d41d8cd98f00b204e9800998ecf8427e
+        content_type:
+          type: string
+          description: Returned on `PUT` responses; omitted from `GET` list responses when not populated
+          example: text/plain
+    ListObjectsResponse:
+      type: object
+      required:
+        - objects
+        - common_prefixes
+        - is_truncated
+      properties:
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/ObjectItem"
+        common_prefixes:
+          type: array
+          items:
+            type: string
+          example: []
+        is_truncated:
+          type: boolean
+          example: false
+    EnterpriseFeatureResponse:
+      type: object
+      required:
+        - feature
+        - enabled
+      properties:
+        feature:
+          type: string
+          example: audit_logs
+        enabled:
+          type: boolean
+          example: true
+    EnterpriseRequiredError:
+      type: object
+      required:
+        - error
+        - feature
+        - current_tier
+        - message
+        - upgrade_url
+      properties:
+        error:
+          type: string
+          enum:
+            - enterprise_feature_required
+          example: enterprise_feature_required
+        feature:
+          type: string
+          example: kms
+        current_tier:
+          type: string
+          example: community
+        message:
+          type: string
+          example: Upgrade to KIO Enterprise by AtlasCore Soft
+        upgrade_url:
+          type: string
+          example: /console/license
+    ErrorResponse:
+      type: object
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          example: bucket_not_found
+        message:
+          type: string
+          example: Bucket not found.
+    SimpleErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          example: not_found

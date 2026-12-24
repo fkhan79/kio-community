@@ -1,0 +1,640 @@
+openapi: 3.0.3
+info:
+  title: KIO S3-Compatible REST API
+  version: "0.1.0"
+  description: |
+    Path-style S3-compatible object storage REST API exposed by KIO (Kinetic I/O — Keep It Offline)
+    on `--api-addr` (default `:9000`).
+
+    **Authentication note:** Although `--root-user` and `--root-password` are required at startup,
+    this listener does not currently enforce HTTP authentication or AWS SigV4 verification.
+    Any `Authorization` header is accepted and redacted as `[REDACTED]` in server logs.
+    Deploy behind network isolation, mTLS, or an authenticating reverse proxy on untrusted networks.
+
+    **CORS note:** No CORS headers are emitted.
+  contact:
+    name: AtlasCore Soft
+servers:
+  - url: "{scheme}://{host}:{port}"
+    description: KIO S3 API listener
+    variables:
+      scheme:
+        enum:
+          - http
+          - https
+        default: http
+      host:
+        default: localhost
+      port:
+        default: "9000"
+tags:
+  - name: Buckets
+    description: Bucket lifecycle and object listing operations
+  - name: Objects
+    description: Object upload, download (including Range), metadata, and deletion operations
+paths:
+  /:
+    get:
+      tags:
+        - Buckets
+      operationId: listBuckets
+      summary: List all buckets
+      description: Returns an S3 XML `ListAllMyBucketsResult` listing every bucket on the server.
+      responses:
+        "200":
+          description: Bucket list returned successfully
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/ListAllMyBucketsResult"
+              example: |
+                <?xml version="1.0" encoding="UTF-8"?>
+                <ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                  <Owner>
+                    <ID>kio-owner</ID>
+                    <DisplayName>kio</DisplayName>
+                  </Owner>
+                  <Buckets>
+                    <Bucket>
+                      <Name>demo-bucket</Name>
+                      <CreationDate>2026-12-24T10:00:00.000Z</CreationDate>
+                    </Bucket>
+                  </Buckets>
+                </ListAllMyBucketsResult>
+        "405":
+          $ref: "#/components/responses/MethodNotAllowedError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /{bucket}:
+    parameters:
+      - $ref: "#/components/parameters/BucketName"
+    put:
+      tags:
+        - Buckets
+      operationId: createBucket
+      summary: Create a bucket
+      description: Creates a new bucket (trailing slash `/{bucket}/` is also accepted). Request body is ignored.
+      responses:
+        "200":
+          description: Bucket created
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    head:
+      tags:
+        - Buckets
+      operationId: headBucket
+      summary: Check bucket existence
+      description: Returns `200 OK` if the bucket exists. Storage errors on `HEAD` return status code only with an empty body.
+      responses:
+        "200":
+          description: Bucket exists
+        "400":
+          description: Invalid bucket name or path traversal (`InvalidURI` returns XML; `InvalidArgument` returns empty body)
+        "404":
+          description: Bucket does not exist (empty body)
+        "500":
+          description: Internal storage error (empty body)
+    delete:
+      tags:
+        - Buckets
+      operationId: deleteBucket
+      summary: Delete an empty bucket
+      description: Deletes an empty bucket. Internal `.meta.json` and `.tmp` sidecars are ignored during the emptiness check.
+      responses:
+        "204":
+          description: Bucket deleted
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      tags:
+        - Buckets
+      operationId: listObjectsV2
+      summary: List objects in a bucket (ListObjectsV2)
+      description: |
+        Lists objects and common prefixes inside `{bucket}` (trailing slash `/{bucket}/` is also accepted).
+        Any `GET /{bucket}` routes to ListObjectsV2 even if `list-type=2` is omitted.
+      parameters:
+        - name: list-type
+          in: query
+          required: false
+          description: Optional S3 parameter; standard clients send `"2"`.
+          schema:
+            type: string
+            example: "2"
+        - name: prefix
+          in: query
+          required: false
+          description: |
+            Filter object keys by prefix. Trailing `/` is allowed (e.g., `docs/`).
+            Rejects `\x00`, `\`, `:`, leading `/`, `%2e%2e`, lone `/`, `//`, `.`, and `..`.
+          schema:
+            type: string
+            example: docs/
+        - name: delimiter
+          in: query
+          required: false
+          description: Character/string used to group keys into `CommonPrefixes` (e.g., `/`). Must not contain `\x00`.
+          schema:
+            type: string
+            example: /
+        - name: max-keys
+          in: query
+          required: false
+          description: |
+            Maximum keys returned per page (non-negative integer, default `1000`).
+            The storage engine clamps `0` or values `> 1000` to `1000`, while `<MaxKeys>` in XML echoes the parsed integer.
+          schema:
+            type: integer
+            minimum: 0
+            default: 1000
+        - name: continuation-token
+          in: query
+          required: false
+          description: Resume listing strictly after this key/prefix. Takes precedence over `start-after`.
+          schema:
+            type: string
+        - name: start-after
+          in: query
+          required: false
+          description: Start listing strictly after this key/prefix. Ignored when `continuation-token` is non-empty.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Object listing returned successfully
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/ListBucketResult"
+              example: |
+                <?xml version="1.0" encoding="UTF-8"?>
+                <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+                  <Name>demo-bucket</Name>
+                  <Prefix>docs/</Prefix>
+                  <Delimiter>/</Delimiter>
+                  <KeyCount>2</KeyCount>
+                  <MaxKeys>1000</MaxKeys>
+                  <IsTruncated>false</IsTruncated>
+                  <Contents>
+                    <Key>docs/sample.txt</Key>
+                    <LastModified>2026-12-24T10:00:00.000Z</LastModified>
+                    <ETag>"d41d8cd98f00b204e9800998ecf8427e"</ETag>
+                    <Size>19</Size>
+                    <StorageClass>STANDARD</StorageClass>
+                  </Contents>
+                  <CommonPrefixes>
+                    <Prefix>docs/2026/</Prefix>
+                  </CommonPrefixes>
+                </ListBucketResult>
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /{bucket}/{key}:
+    parameters:
+      - $ref: "#/components/parameters/BucketName"
+      - $ref: "#/components/parameters/ObjectKey"
+    put:
+      tags:
+        - Objects
+      operationId: putObject
+      summary: Upload or overwrite an object
+      description: |
+        Atomically writes raw bytes to `{bucket}/{key}` (no explicit HTTP body size limit).
+        Empty (0-byte) objects are permitted.
+
+        Custom user metadata headers prefixed with `X-Amz-Meta-` are accepted (repeatable),
+        lowercased, comma-joined if repeated, and persisted in the object's `.meta.json` sidecar.
+      parameters:
+        - name: Content-Type
+          in: header
+          required: false
+          description: MIME type stored with the object. Defaults to `application/octet-stream`.
+          schema:
+            type: string
+            default: application/octet-stream
+            example: text/plain
+        - name: X-Amz-Meta-Custom
+          in: header
+          required: false
+          description: Example custom user metadata header (`X-Amz-Meta-<name>`). Returned lowercased on `GET` and `HEAD`.
+          schema:
+            type: string
+            example: AtlasCore
+      requestBody:
+        required: false
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: Object stored successfully
+          headers:
+            ETag:
+              $ref: "#/components/headers/ETag"
+            x-amz-checksum-sha256:
+              $ref: "#/components/headers/SHA256Checksum"
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      tags:
+        - Objects
+      operationId: getObject
+      summary: Download an object (full or partial byte-range)
+      description: |
+        Returns the full object (`200 OK`) or a single RFC 9110 byte range (`206 Partial Content`).
+        Supported `Range` formats: `bytes=start-end`, `bytes=start-`, `bytes=-suffix`.
+        Multi-range requests (containing `,`) and range requests on 0-byte objects return `416 InvalidRange`.
+
+        Any stored custom metadata is echoed as `x-amz-meta-<name>` response headers.
+      parameters:
+        - name: Range
+          in: header
+          required: false
+          description: Single byte-range header (e.g., `bytes=0-9`, `bytes=10-`, `bytes=-5`).
+          schema:
+            type: string
+            example: bytes=0-9
+      responses:
+        "200":
+          description: Full object content
+          headers:
+            Content-Type:
+              schema:
+                type: string
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Last-Modified:
+              $ref: "#/components/headers/LastModified"
+            x-amz-checksum-sha256:
+              $ref: "#/components/headers/SHA256Checksum"
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Partial object content for requested byte range
+          headers:
+            Content-Type:
+              schema:
+                type: string
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
+            Content-Range:
+              $ref: "#/components/headers/ContentRange"
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Last-Modified:
+              $ref: "#/components/headers/LastModified"
+            x-amz-checksum-sha256:
+              $ref: "#/components/headers/SHA256Checksum"
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "416":
+          description: Requested range is not satisfiable (`InvalidRange`)
+          headers:
+            Content-Range:
+              description: Unsatisfiable range indicator formatted as `bytes */<total_bytes>`
+              schema:
+                type: string
+                example: "bytes */19"
+          content:
+            application/xml:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    head:
+      tags:
+        - Objects
+      operationId: headObject
+      summary: Retrieve object metadata headers
+      description: |
+        Returns object headers (`Content-Type`, `Accept-Ranges`, `ETag`, `Last-Modified`,
+        `x-amz-checksum-sha256`, `x-amz-meta-*`, `Content-Length`) with an empty body.
+        Storage errors return status code only with an empty body.
+      responses:
+        "200":
+          description: Object metadata returned
+          headers:
+            Content-Type:
+              schema:
+                type: string
+            Accept-Ranges:
+              $ref: "#/components/headers/AcceptRanges"
+            ETag:
+              $ref: "#/components/headers/ETag"
+            Last-Modified:
+              $ref: "#/components/headers/LastModified"
+            x-amz-checksum-sha256:
+              $ref: "#/components/headers/SHA256Checksum"
+            Content-Length:
+              schema:
+                type: integer
+                format: int64
+        "400":
+          description: Invalid bucket or object key (empty body for store errors; XML for top-level `InvalidURI`)
+        "404":
+          description: Bucket or object not found (empty body)
+        "500":
+          description: Internal storage error (empty body)
+    delete:
+      tags:
+        - Objects
+      operationId: deleteObject
+      summary: Delete an object
+      description: |
+        Deletes an object and its metadata sidecar. **Idempotent:** returns `204 No Content`
+        even if the object key does not exist, as long as the bucket exists.
+      responses:
+        "204":
+          description: Object deleted (or did not exist in the specified bucket)
+        "400":
+          $ref: "#/components/responses/BadRequestError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "500":
+          $ref: "#/components/responses/InternalError"
+components:
+  parameters:
+    BucketName:
+      name: bucket
+      in: path
+      required: true
+      description: |
+        Bucket name (3-63 ASCII chars; lowercase `a-z`, `0-9`, `.`, `-`;
+        must start and end with `[a-z0-9]`; rejects `..`, `/`, `\`, `:`, and `\x00`).
+      schema:
+        type: string
+        minLength: 3
+        maxLength: 63
+        pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+        example: demo-bucket
+    ObjectKey:
+      name: key
+      in: path
+      required: true
+      description: |
+        Object key. Multi-segment slash-delimited paths (e.g., `docs/2026/report.pdf`) are supported.
+        Rejects leading `/`, `\`, `:`, `\x00`, `%2e%2e`, `%5c`, `%00`, empty segments (`//`), `.`, and `..`.
+      schema:
+        type: string
+        minLength: 1
+        example: docs/sample.txt
+  headers:
+    ETag:
+      description: Quoted lowercase 32-character hex MD5 digest of the object body
+      schema:
+        type: string
+        example: '"d41d8cd98f00b204e9800998ecf8427e"'
+    SHA256Checksum:
+      description: Lowercase 64-character hex SHA-256 digest of the object body (omitted only if empty)
+      schema:
+        type: string
+        example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    AcceptRanges:
+      description: Indicates single byte-range request support
+      schema:
+        type: string
+        example: bytes
+    ContentRange:
+      description: Byte range returned in the partial response (`bytes <start>-<end>/<total_bytes>`)
+      schema:
+        type: string
+        example: bytes 0-9/19
+    LastModified:
+      description: Object last-modified timestamp in RFC 1123 UTC format
+      schema:
+        type: string
+        example: Thu, 24 Dec 2026 10:00:00 GMT
+    Location:
+      description: Relative path of the created bucket
+      schema:
+        type: string
+        example: /demo-bucket
+  responses:
+    BadRequestError:
+      description: Invalid URI, bucket name, key, or query parameter (`InvalidURI`, `InvalidBucketName`, or `InvalidArgument`)
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFoundError:
+      description: Bucket or object not found (`NoSuchBucket` or `NoSuchKey`)
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MethodNotAllowedError:
+      description: HTTP method not allowed on this resource (`MethodNotAllowed`)
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ConflictError:
+      description: Bucket already exists (`BucketAlreadyOwnedByYou`) or is not empty (`BucketNotEmpty`)
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/Error"
+    InternalError:
+      description: Internal storage or I/O error (`InternalError`)
+      content:
+        application/xml:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      xml:
+        name: Error
+      required:
+        - Code
+        - Message
+        - Resource
+      properties:
+        Code:
+          type: string
+          example: NoSuchKey
+        Message:
+          type: string
+          example: The specified key does not exist.
+        Resource:
+          type: string
+          example: /demo-bucket/missing.txt
+    Owner:
+      type: object
+      xml:
+        name: Owner
+      required:
+        - ID
+        - DisplayName
+      properties:
+        ID:
+          type: string
+          example: kio-owner
+        DisplayName:
+          type: string
+          example: kio
+    Bucket:
+      type: object
+      xml:
+        name: Bucket
+      required:
+        - Name
+        - CreationDate
+      properties:
+        Name:
+          type: string
+          example: demo-bucket
+        CreationDate:
+          type: string
+          format: date-time
+          description: Formatted as `2006-01-02T15:04:05.000Z` UTC
+          example: "2026-12-24T10:00:00.000Z"
+    ListAllMyBucketsResult:
+      type: object
+      xml:
+        name: ListAllMyBucketsResult
+        namespace: http://s3.amazonaws.com/doc/2006-03-01/
+      required:
+        - Owner
+      properties:
+        Owner:
+          $ref: "#/components/schemas/Owner"
+        Buckets:
+          type: array
+          description: Omitted in XML when empty
+          xml:
+            name: Buckets
+            wrapped: true
+          items:
+            $ref: "#/components/schemas/Bucket"
+    ObjectEntry:
+      type: object
+      xml:
+        name: Contents
+      required:
+        - Key
+        - LastModified
+        - ETag
+        - Size
+        - StorageClass
+      properties:
+        Key:
+          type: string
+          example: docs/sample.txt
+        LastModified:
+          type: string
+          format: date-time
+          description: Formatted as `2006-01-02T15:04:05.000Z` UTC
+          example: "2026-12-24T10:00:00.000Z"
+        ETag:
+          type: string
+          description: Quoted lowercase 32-character hex MD5 digest
+          example: '"d41d8cd98f00b204e9800998ecf8427e"'
+        Size:
+          type: integer
+          format: int64
+          example: 19
+        StorageClass:
+          type: string
+          example: STANDARD
+    CommonPrefix:
+      type: object
+      xml:
+        name: CommonPrefixes
+      required:
+        - Prefix
+      properties:
+        Prefix:
+          type: string
+          example: docs/2026/
+    ListBucketResult:
+      type: object
+      xml:
+        name: ListBucketResult
+        namespace: http://s3.amazonaws.com/doc/2006-03-01/
+      required:
+        - Name
+        - Prefix
+        - KeyCount
+        - MaxKeys
+        - IsTruncated
+      properties:
+        Name:
+          type: string
+          example: demo-bucket
+        Prefix:
+          type: string
+          example: docs/
+        Delimiter:
+          type: string
+          description: Omitted when empty
+          example: /
+        KeyCount:
+          type: integer
+          description: Sum of `Contents` and `CommonPrefixes` lengths
+          example: 2
+        MaxKeys:
+          type: integer
+          example: 1000
+        IsTruncated:
+          type: boolean
+          example: false
+        ContinuationToken:
+          type: string
+          description: Omitted when empty
+        NextContinuationToken:
+          type: string
+          description: Omitted when empty
+        StartAfter:
+          type: string
+          description: Omitted when empty
+        Contents:
+          type: array
+          items:
+            $ref: "#/components/schemas/ObjectEntry"
+        CommonPrefixes:
+          type: array
+          items:
+            $ref: "#/components/schemas/CommonPrefix"
